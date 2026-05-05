@@ -132,6 +132,7 @@ class TestSSOSession:
             identity=identity,
         )
         old = session.last_accessed
+        import time; time.sleep(0.001)
         session.touch()
         assert session.last_accessed > old
 

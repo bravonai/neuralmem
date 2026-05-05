@@ -28,8 +28,10 @@ class TestCacheOperations:
         cache = WorkloadAwareCache(capacity=2, strategy=CacheStrategy.LRU)
         cache.put("k1", "v1")
         cache.put("k2", "v2")
+        import time; time.sleep(0.01)
         cache.get("k1")  # access k1
-        cache.put("k3", "v3")  # evict k2
+        time.sleep(0.01)
+        cache.put("k3", "v3")  # evict k2 (LRU)
         assert cache.get("k2") is None
         assert cache.get("k1") == "v1"
 
