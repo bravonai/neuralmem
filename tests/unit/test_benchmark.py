@@ -1,145 +1,123 @@
-"""Tests for LatencyBenchmark."""
+"""Tests for real benchmark harness."""
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import pytest
 
-from neuralmem.perf.benchmark import (
-    BenchmarkReport,
-    LatencyBenchmark,
-    _percentile,
-)
+from neuralmem.perf.benchmark import BenchmarkConfig, BenchmarkRunner, LatencyMetrics
 
 
-class TestPercentile:
-    def test_basic(self):
-        # int(5*50/100)-1 = 1, so index 1 -> 2
-        assert _percentile([1, 2, 3, 4, 5], 50) == 2
+class TestLatencyMetrics:
+    def test_from_samples_normal(self):
+        samples = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+        m = LatencyMetrics.from_samples(samples)
+        assert m.min_ms == 10
+        assert m.max_ms == 100
+        assert m.mean_ms == 55.0
+        assert m.p50_ms == 60  # index 5
 
-    def test_empty(self):
-        assert _percentile([], 90) == 0.0
+    def test_from_samples_empty(self):
+        m = LatencyMetrics.from_samples([])
+        assert m.mean_ms == 0.0
 
-    def test_single(self):
-        assert _percentile([10.0], 99) == 10.0
+    def test_from_samples_single(self):
+        m = LatencyMetrics.from_samples([42.0])
+        assert m.mean_ms == 42.0
+        assert m.stdev_ms == 0.0
 
-    def test_p99(self):
-        data = list(range(1, 101))
-        assert _percentile(data, 99) == 99
-
-
-class TestBenchmarkReport:
-    def test_mean(self):
-        r = BenchmarkReport(samples=[0.1, 0.2, 0.3], label="test")
-        assert abs(r.mean - 0.2) < 1e-9
-
-    def test_min_max(self):
-        r = BenchmarkReport(samples=[0.5, 0.1, 0.9])
-        assert r.min == 0.1
-        assert r.max == 0.9
-
-    def test_count(self):
-        r = BenchmarkReport(samples=[1, 2, 3, 4])
-        assert r.count == 4
-
-    def test_percentiles(self):
-        r = BenchmarkReport(samples=list(range(1, 101)))
-        assert r.p50 == 50
-        assert r.p95 == 95
-        assert r.p99 == 99
-
-    def test_empty_report(self):
-        r = BenchmarkReport()
-        assert r.count == 0
-        assert r.mean == 0.0
-        assert r.max == 0.0
-        assert r.min == 0.0
-        assert r.p50 == 0.0
-
-    def test_summary_string(self):
-        r = BenchmarkReport(samples=[0.01, 0.02, 0.03], label="recall")
-        s = r.summary()
-        assert "recall" in s
-        assert "n=3" in s
-        assert "mean=" in s
-        assert "p50=" in s
-        assert "ms" in s
+    def test_percentiles_with_many_samples(self):
+        samples = list(range(100))
+        m = LatencyMetrics.from_samples(samples)
+        assert m.p50_ms == 50
+        assert m.p95_ms == 95
+        assert m.p99_ms == 99
 
 
-class TestLatencyBenchmark:
-    def test_benchmark_recall_collects_samples(self):
-        mem = MagicMock()
-        mem.recall.return_value = ["r1"]
-        bench = LatencyBenchmark(mem)
+class TestBenchmarkRunner:
+    def test_init_default_config(self):
+        runner = BenchmarkRunner()
+        assert runner.config.memory_count == 1000
 
-        report = bench.benchmark_recall("hello", iterations=5, user_id="u1")
-        assert report.count == 5
-        assert mem.recall.call_count == 5
-        assert all(s > 0 for s in report.samples)
+    def test_init_custom_config(self):
+        config = BenchmarkConfig(memory_count=100, query_count=10)
+        runner = BenchmarkRunner(config)
+        assert runner.config.memory_count == 100
 
-    def test_benchmark_recall_timing_list_populated(self):
-        mem = MagicMock()
-        mem.recall.return_value = []
-        bench = LatencyBenchmark(mem)
+    def test_generate_memories(self):
+        runner = BenchmarkRunner(BenchmarkConfig(memory_count=5, dimensions=10))
+        memories = runner._generate_memories()
+        assert len(memories) == 5
+        assert len(memories[0]["embedding"]) == 10
+        assert "mem_000000" in memories[0]["id"]
 
-        bench.benchmark_recall("q", iterations=3)
-        assert len(bench.timings) == 3
+    def test_generate_queries(self):
+        runner = BenchmarkRunner(BenchmarkConfig(query_count=3, dimensions=10))
+        queries = runner._generate_queries()
+        assert len(queries) == 3
+        assert len(queries[0]) == 10
 
-    def test_benchmark_recall_label(self):
-        mem = MagicMock()
-        mem.recall.return_value = []
-        report = LatencyBenchmark(mem).benchmark_recall("q", iterations=1)
-        assert report.label == "recall"
+    def test_run_with_mock_functions(self):
+        runner = BenchmarkRunner(BenchmarkConfig(
+            memory_count=10,
+            query_count=5,
+            dimensions=8,
+            warmup_rounds=1,
+            measure_rounds=3,
+        ))
 
-    def test_benchmark_bulk_write_collects_samples(self):
-        mem = MagicMock()
-        mem.remember.return_value = ["m"]
-        bench = LatencyBenchmark(mem)
+        remembered = []
+        recalled = []
+        batch_recalled = []
 
-        report = bench.benchmark_bulk_write(count=5, user_id="u1")
-        assert report.count == 5
-        assert mem.remember.call_count == 5
-        assert report.label == "bulk_write"
+        def remember_fn(mem):
+            remembered.append(mem["id"])
 
-    def test_benchmark_bulk_write_prefix(self):
-        mem = MagicMock()
-        mem.remember.return_value = ["m"]
-        LatencyBenchmark(mem).benchmark_bulk_write(
-            count=3, prefix="test"
-        )
-        calls = mem.remember.call_args_list
-        contents = [c.args[0] for c in calls]
-        assert contents == ["test item 0", "test item 1", "test item 2"]
+        def recall_fn(q):
+            recalled.append(len(q))
 
-    def test_benchmark_bulk_write_timing(self):
-        mem = MagicMock()
-        mem.remember.return_value = []
-        report = LatencyBenchmark(mem).benchmark_bulk_write(count=2)
-        assert all(s > 0 for s in report.samples)
+        def batch_recall_fn(batch):
+            batch_recalled.append(len(batch))
 
-    def test_recall_forwards_kwargs(self):
-        mem = MagicMock()
-        mem.recall.return_value = []
-        LatencyBenchmark(mem).benchmark_recall(
-            "q", iterations=1, user_id="u1", limit=5
-        )
-        mem.recall.assert_called_with("q", user_id="u1", limit=5)
+        report = runner.run(remember_fn, recall_fn, batch_recall_fn)
 
-    def test_bulk_write_forwards_user_id(self):
-        mem = MagicMock()
-        mem.remember.return_value = []
-        LatencyBenchmark(mem).benchmark_bulk_write(
-            count=1, user_id="u42"
-        )
-        mem.remember.assert_called_once_with(
-            "benchmark item 0", user_id="u42"
-        )
+        assert report.remember_latency.mean_ms > 0
+        assert report.recall_latency.mean_ms > 0
+        assert report.batch_recall_latency.mean_ms > 0
+        assert report.throughput_qps > 0
+        assert len(report.errors) == 0
 
-    def test_timings_cleared_between_runs(self):
-        mem = MagicMock()
-        mem.recall.return_value = []
-        bench = LatencyBenchmark(mem)
+    def test_run_with_errors(self):
+        runner = BenchmarkRunner(BenchmarkConfig(
+            memory_count=3,
+            query_count=2,
+            dimensions=4,
+            warmup_rounds=0,
+            measure_rounds=2,
+        ))
 
-        bench.benchmark_recall("q", iterations=3)
-        assert len(bench.timings) == 3
+        def bad_remember(mem):
+            raise RuntimeError("boom")
 
-        bench.benchmark_recall("q", iterations=5)
-        assert len(bench.timings) == 5  # not 8
+        report = runner.run(remember_fn=bad_remember)
+        assert len(report.errors) > 0
+        assert "boom" in report.errors[0]
+
+    def test_report_summary(self):
+        runner = BenchmarkRunner(BenchmarkConfig(
+            memory_count=10, query_count=5, dimensions=8,
+            warmup_rounds=1, measure_rounds=3,
+        ))
+        report = runner.run(lambda m: None, lambda q: None, lambda b: None)
+        summary = report.summary()
+        assert summary["config"]["memory_count"] == 10
+        assert "remember_p99_ms" in summary
+        assert "throughput_qps" in summary
+        assert "errors" in summary
+
+    def test_run_without_functions(self):
+        runner = BenchmarkRunner(BenchmarkConfig(
+            memory_count=5, query_count=2, dimensions=4,
+            warmup_rounds=0, measure_rounds=1,
+        ))
+        report = runner.run()
+        assert report.remember_latency.mean_ms == 0.0
+        assert report.recall_latency.mean_ms == 0.0

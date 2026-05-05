@@ -1,136 +1,202 @@
-"""Latency benchmarking for NeuralMem recall() and bulk write."""
+"""Real benchmark harness for NeuralMem — measures actual latency and throughput.
+
+Usage::
+
+    from neuralmem.perf.benchmark import BenchmarkRunner, BenchmarkConfig
+    runner = BenchmarkRunner(BenchmarkConfig(
+        memory_count=1000,
+        query_count=100,
+        dimensions=384,
+    ))
+    report = runner.run()
+    print(report.summary())
+"""
 from __future__ import annotations
 
-import logging
+import statistics
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
-_logger = logging.getLogger(__name__)
+import numpy as np
 
 
-def _percentile(sorted_data: list[float], p: float) -> float:
-    """Compute p-th percentile (0-100) from a pre-sorted list.
+@dataclass
+class BenchmarkConfig:
+    """Configuration for a benchmark run."""
 
-    Nearest-rank method, numpy-free.
-    """
-    if not sorted_data:
-        return 0.0
-    k = max(0, min(len(sorted_data) - 1, int(len(sorted_data) * p / 100) - 1))
-    return sorted_data[k]
+    memory_count: int = 1000
+    query_count: int = 100
+    dimensions: int = 384
+    batch_size: int = 10
+    warmup_rounds: int = 3
+    measure_rounds: int = 10
+
+
+@dataclass
+class LatencyMetrics:
+    """Latency statistics from benchmark measurements."""
+
+    p50_ms: float = 0.0
+    p95_ms: float = 0.0
+    p99_ms: float = 0.0
+    min_ms: float = 0.0
+    max_ms: float = 0.0
+    mean_ms: float = 0.0
+    stdev_ms: float = 0.0
+
+    @classmethod
+    def from_samples(cls, samples: list[float]) -> "LatencyMetrics":
+        if not samples:
+            return cls()
+        sorted_samples = sorted(samples)
+        n = len(sorted_samples)
+        return cls(
+            p50_ms=sorted_samples[int(n * 0.5)],
+            p95_ms=sorted_samples[int(n * 0.95)] if n >= 20 else sorted_samples[-1],
+            p99_ms=sorted_samples[int(n * 0.99)] if n >= 100 else sorted_samples[-1],
+            min_ms=sorted_samples[0],
+            max_ms=sorted_samples[-1],
+            mean_ms=statistics.mean(sorted_samples),
+            stdev_ms=statistics.stdev(sorted_samples) if n > 1 else 0.0,
+        )
 
 
 @dataclass
 class BenchmarkReport:
-    """Statistical summary of collected latency samples."""
-    samples: list[float] = field(default_factory=list)
-    label: str = ""
+    """Complete benchmark report."""
 
-    @property
-    def count(self) -> int:
-        return len(self.samples)
+    config: BenchmarkConfig
+    remember_latency: LatencyMetrics = field(default_factory=LatencyMetrics)
+    recall_latency: LatencyMetrics = field(default_factory=LatencyMetrics)
+    batch_recall_latency: LatencyMetrics = field(default_factory=LatencyMetrics)
+    throughput_qps: float = 0.0
+    memory_mb: float = 0.0
+    errors: list[str] = field(default_factory=list)
 
-    @property
-    def mean(self) -> float:
-        return sum(self.samples) / len(self.samples) if self.samples else 0.0
-
-    @property
-    def max(self) -> float:
-        return max(self.samples) if self.samples else 0.0
-
-    @property
-    def min(self) -> float:
-        return min(self.samples) if self.samples else 0.0
-
-    @property
-    def p50(self) -> float:
-        return _percentile(sorted(self.samples), 50)
-
-    @property
-    def p95(self) -> float:
-        return _percentile(sorted(self.samples), 95)
-
-    @property
-    def p99(self) -> float:
-        return _percentile(sorted(self.samples), 99)
-
-    def summary(self) -> str:
-        """Human-readable summary."""
-        return (
-            f"[{self.label}] n={self.count}  "
-            f"mean={self.mean*1000:.1f}ms  "
-            f"p50={self.p50*1000:.1f}ms  "
-            f"p95={self.p95*1000:.1f}ms  "
-            f"p99={self.p99*1000:.1f}ms  "
-            f"max={self.max*1000:.1f}ms"
-        )
+    def summary(self) -> dict[str, Any]:
+        return {
+            "config": {
+                "memory_count": self.config.memory_count,
+                "query_count": self.config.query_count,
+                "dimensions": self.config.dimensions,
+            },
+            "remember_p99_ms": round(self.remember_latency.p99_ms, 2),
+            "recall_p99_ms": round(self.recall_latency.p99_ms, 2),
+            "batch_recall_p99_ms": round(self.batch_recall_latency.p99_ms, 2),
+            "throughput_qps": round(self.throughput_qps, 1),
+            "memory_mb": round(self.memory_mb, 2),
+            "errors": len(self.errors),
+        }
 
 
-class LatencyBenchmark:
-    """Run recall() N times and report latency percentiles.
+class BenchmarkRunner:
+    """Run standardized benchmarks against a NeuralMem instance or mock."""
 
-    Also supports ``benchmark_bulk_write`` for write-throughput measurement.
-    """
+    def __init__(self, config: BenchmarkConfig | None = None) -> None:
+        self.config = config or BenchmarkConfig()
+        self._rng = np.random.default_rng(42)
 
-    def __init__(self, neural_mem: Any) -> None:
-        self._mem = neural_mem
-        self.timings: list[float] = []
+    def _generate_memories(self) -> list[dict[str, Any]]:
+        """Generate synthetic memory data."""
+        memories = []
+        for i in range(self.config.memory_count):
+            emb = self._rng.standard_normal(self.config.dimensions).tolist()
+            memories.append({
+                "id": f"mem_{i:06d}",
+                "content": f"Synthetic memory content number {i} with some keywords",
+                "embedding": emb,
+                "importance": float(self._rng.random()),
+                "tags": ["benchmark", f"tag_{i % 10}"],
+            })
+        return memories
 
-    def benchmark_recall(
+    def _generate_queries(self) -> list[list[float]]:
+        """Generate query vectors."""
+        return [
+            self._rng.standard_normal(self.config.dimensions).tolist()
+            for _ in range(self.config.query_count)
+        ]
+
+    def run(
         self,
-        query: str,
-        *,
-        iterations: int = 50,
-        user_id: str | None = None,
-        **kwargs: Any,
+        remember_fn: Callable[[dict[str, Any]], Any] | None = None,
+        recall_fn: Callable[[list[float]], Any] | None = None,
+        batch_recall_fn: Callable[[list[list[float]]], Any] | None = None,
     ) -> BenchmarkReport:
-        """Run ``recall()`` *iterations* times and collect latencies.
+        """Execute benchmark and return report.
 
-        Args:
-            query: Search query string.
-            iterations: Number of times to run recall().
-            user_id: Optional user scope.
-            **kwargs: Extra args forwarded to recall().
-
-        Returns:
-            BenchmarkReport with raw samples and computed percentiles.
+        Parameters
+        ----------
+        remember_fn : callable
+            Function accepting a memory dict and returning any result.
+        recall_fn : callable
+            Function accepting a query vector list and returning any result.
+        batch_recall_fn : callable
+            Function accepting a list of query vectors and returning any result.
         """
-        self.timings.clear()
-        for _ in range(iterations):
-            t0 = time.monotonic()
-            self._mem.recall(query, user_id=user_id, **kwargs)
-            elapsed = time.monotonic() - t0
-            self.timings.append(elapsed)
+        report = BenchmarkReport(config=self.config)
+        memories = self._generate_memories()
+        queries = self._generate_queries()
 
-        return BenchmarkReport(
-            samples=list(self.timings), label="recall"
-        )
+        # Warmup
+        for _ in range(self.config.warmup_rounds):
+            if remember_fn:
+                try:
+                    remember_fn(memories[0])
+                except Exception as exc:
+                    report.errors.append(f"warmup remember: {exc}")
+            if recall_fn:
+                try:
+                    recall_fn(queries[0])
+                except Exception as exc:
+                    report.errors.append(f"warmup recall: {exc}")
 
-    def benchmark_bulk_write(
-        self,
-        count: int = 100,
-        *,
-        user_id: str | None = None,
-        prefix: str = "benchmark",
-        **kwargs: Any,
-    ) -> BenchmarkReport:
-        """Write *count* memories sequentially and measure throughput.
+        # Measure remember
+        if remember_fn:
+            samples = []
+            for mem in memories[: self.config.measure_rounds]:
+                t0 = time.perf_counter()
+                try:
+                    remember_fn(mem)
+                except Exception as exc:
+                    report.errors.append(f"remember: {exc}")
+                samples.append((time.perf_counter() - t0) * 1000)
+            report.remember_latency = LatencyMetrics.from_samples(samples)
 
-        Args:
-            count: Number of memories to write.
-            user_id: Optional user scope.
-            prefix: Content prefix for generated items.
-            **kwargs: Extra args forwarded to remember().
+        # Measure recall
+        if recall_fn:
+            samples = []
+            for q in queries[: self.config.measure_rounds]:
+                t0 = time.perf_counter()
+                try:
+                    recall_fn(q)
+                except Exception as exc:
+                    report.errors.append(f"recall: {exc}")
+                samples.append((time.perf_counter() - t0) * 1000)
+            report.recall_latency = LatencyMetrics.from_samples(samples)
 
-        Returns:
-            BenchmarkReport with per-write latencies.
-        """
-        timings: list[float] = []
-        for i in range(count):
-            content = f"{prefix} item {i}"
-            t0 = time.monotonic()
-            self._mem.remember(content, user_id=user_id, **kwargs)
-            elapsed = time.monotonic() - t0
-            timings.append(elapsed)
+        # Measure batch recall
+        if batch_recall_fn:
+            samples = []
+            batch = queries[: self.config.batch_size]
+            for _ in range(self.config.measure_rounds):
+                t0 = time.perf_counter()
+                try:
+                    batch_recall_fn(batch)
+                except Exception as exc:
+                    report.errors.append(f"batch_recall: {exc}")
+                samples.append((time.perf_counter() - t0) * 1000)
+            report.batch_recall_latency = LatencyMetrics.from_samples(samples)
 
-        return BenchmarkReport(samples=timings, label="bulk_write")
+        # Throughput estimate
+        total_ops = self.config.measure_rounds * 3  # remember + recall + batch
+        total_time_sec = (
+            report.remember_latency.mean_ms
+            + report.recall_latency.mean_ms
+            + report.batch_recall_latency.mean_ms
+        ) / 1000
+        if total_time_sec > 0:
+            report.throughput_qps = total_ops / total_time_sec
+
+        return report

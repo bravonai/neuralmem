@@ -5,7 +5,7 @@ from neuralmem.perf.batch_embedding import (
     BatchEmbeddingResult,
 )
 from neuralmem.perf.batch_processor import BatchProcessor as BatchProcessorV2
-from neuralmem.perf.benchmark import BenchmarkReport, LatencyBenchmark
+from neuralmem.perf.benchmark import BenchmarkConfig, BenchmarkReport, BenchmarkRunner, LatencyMetrics
 from neuralmem.perf.incremental_index import IncrementalIndex, IndexStats
 from neuralmem.perf.metrics import PerformanceMetrics, OperationMetrics, SystemMetrics
 from neuralmem.perf.prefetch import PrefetchEngine, PrefetchStats
@@ -23,7 +23,9 @@ __all__ = [
     "ItemResult",
     "BatchEmbeddingProcessor",
     "BatchEmbeddingResult",
-    "LatencyBenchmark",
+    "BenchmarkConfig",
+    "BenchmarkRunner",
+    "LatencyMetrics",
     "BenchmarkReport",
     "IncrementalIndex",
     "IndexStats",
