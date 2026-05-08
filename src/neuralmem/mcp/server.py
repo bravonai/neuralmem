@@ -237,7 +237,7 @@ def import_memories(data: str, format: str = "json") -> str:
     """Import memories from JSON, Markdown, or CSV data."""
     mem = _get_mem()
     imported = mem.import_memories(data, format=format)
-    return f"Imported {len(imported)} memories."
+    return f"Imported {imported} memories."
 
 
 # ==================== Lifecycle ====================

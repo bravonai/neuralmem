@@ -753,13 +753,14 @@ class SQLiteStorage(StorageBackend):
             return
         now = _now_iso()
         placeholders = ",".join("?" * len(memory_ids))
-        self._conn.execute(
-            "UPDATE memories SET last_accessed = ?,"
-            " access_count = access_count + 1"
-            f" WHERE id IN ({placeholders})",
-            [now] + memory_ids,
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE memories SET last_accessed = ?,"
+                " access_count = access_count + 1"
+                f" WHERE id IN ({placeholders})",
+                [now] + memory_ids,
+            )
+            self._conn.commit()
 
     def get_stats(self, user_id: str | None = None) -> dict[str, object]:
         params: list[Any] = []

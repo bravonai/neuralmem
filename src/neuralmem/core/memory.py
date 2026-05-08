@@ -339,10 +339,17 @@ class NeuralMem:
         *,
         user_id: str | None = None,
         depth: int = 2,
+        limit: int = 5,
     ) -> str:
         """
         对指定主题进行记忆推理和总结。
         通过多轮检索 + 图谱遍历，生成结构化的认知报告。
+
+        Args:
+            topic: 主题查询。
+            user_id: 可选用户隔离。
+            depth: 图谱遍历深度。
+            limit: 报告中展示的直接记忆条数上限。
         """
         direct = self.recall(topic, user_id=user_id, limit=20)
 
@@ -357,7 +364,7 @@ class NeuralMem:
         lines = [f"# Reflection on: {topic}", ""]
         if direct:
             lines.append("## Direct Memories")
-            for i, r in enumerate(direct[:5], 1):
+            for i, r in enumerate(direct[:limit], 1):
                 lines.append(f"{i}. [{r.score:.2f}] {r.memory.content}")
         if related_entities:
             lines.append("")
@@ -992,14 +999,17 @@ class NeuralMem:
             try:
                 items = self.extractor.extract(content)
                 for item in items:
-                    resolved = self.entity_resolver.resolve(
+                    resolved = self.resolver.resolve(
                         item.entities, existing_entities=self.graph.get_entities(),
                     )
                     for entity in resolved:
                         self.graph.upsert_entity(entity)
                         self.graph.link_memory_to_entity(memory_id, entity.id)
             except Exception:
-                _logger.debug("Graph update skipped for memory %s", memory_id[:8])
+                _logger.warning(
+                    "Graph update skipped for memory %s", memory_id[:8],
+                    exc_info=True,
+                )
 
         updated = self.storage.get_memory(memory_id)
         _logger.debug("Updated memory %s", memory_id[:8])
