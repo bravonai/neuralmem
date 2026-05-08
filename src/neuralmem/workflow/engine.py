@@ -223,21 +223,14 @@ class WorkflowEngine:
 
     @staticmethod
     def _evaluate_condition(expression: str, context: dict[str, Any]) -> bool:
-        """Evaluate a simple condition expression against context."""
-        if expression.lower() in ("true", "1", "yes"):
-            return True
-        if expression.lower() in ("false", "0", "no"):
-            return False
-        # Simple key existence check: "has:foo"
-        if expression.startswith("has:"):
-            return expression[4:] in context
-        # Simple comparison: "__node_n1_output == success"
-        try:
-            # Very limited eval — only allow context key lookup
-            safe = {k: v for k, v in context.items() if k.startswith("__node_")}
-            return bool(eval(expression, {"__builtins__": {}}, safe))  # noqa: S307
-        except Exception:
-            return False
+        """Evaluate a workflow condition expression via AST whitelist.
+
+        See workflow._safe_eval for supported syntax. Any expression containing
+        attribute access, function calls, or subscripts is rejected (returns False).
+        """
+        from neuralmem.workflow._safe_eval import safe_eval_condition
+
+        return safe_eval_condition(expression, context)
 
     # ------------------------------------------------------------------ #
     # History

@@ -168,15 +168,11 @@ class AsyncExecutor:
 # Helpers
 # ------------------------------------------------------------------ #
 def _evaluate_condition(expression: str, context: dict[str, Any]) -> bool:
-    """Evaluate a simple condition expression."""
-    if expression.lower() in ("true", "1", "yes"):
-        return True
-    if expression.lower() in ("false", "0", "no"):
-        return False
-    if expression.startswith("has:"):
-        return expression[4:] in context
-    try:
-        safe = {k: v for k, v in context.items() if k.startswith("__node_")}
-        return bool(eval(expression, {"__builtins__": {}}, safe))  # noqa: S307
-    except Exception:
-        return False
+    """Evaluate a workflow condition expression via AST whitelist.
+
+    Delegates to workflow._safe_eval to forbid attribute access, calls, and
+    other Python constructs that could enable code execution.
+    """
+    from neuralmem.workflow._safe_eval import safe_eval_condition
+
+    return safe_eval_condition(expression, context)

@@ -9,6 +9,55 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+# 安全:任何用户提供的 PRAGMA 都会被字符串拼接进 SQL,因此必须严格白名单。
+_ALLOWED_PRAGMAS: frozenset[str] = frozenset({
+    "cache_size",
+    "mmap_size",
+    "page_size",
+    "temp_store",
+    "wal_autocheckpoint",
+    "synchronous",
+    "journal_mode",
+    "foreign_keys",
+    "secure_delete",
+    "auto_vacuum",
+})
+
+# 允许的非数字值(SQLite PRAGMA 的有限枚举集合)
+_ALLOWED_PRAGMA_ENUMS: frozenset[str] = frozenset({
+    "WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "OFF",
+    "NORMAL", "FULL", "EXTRA", "ON", "FAST", "INCREMENTAL", "NONE",
+    "DEFAULT", "FILE",
+})
+
+
+def _validate_pragmas(pragmas: dict[str, str]) -> dict[str, str]:
+    """对 user-supplied PRAGMA dict 做白名单 + 值校验,拒绝任何注入向量。
+
+    返回一个 *新* 的 dict (不变性);任何不合法 key 或 value 直接 ValueError。
+    """
+    cleaned: dict[str, str] = {}
+    for key, val in pragmas.items():
+        k = str(key).strip().lower()
+        if k not in _ALLOWED_PRAGMAS:
+            raise ValueError(
+                f"PRAGMA {key!r} is not in the safe whitelist; "
+                f"allowed: {sorted(_ALLOWED_PRAGMAS)}",
+            )
+        s = str(val).strip()
+        # 数字(可负, 用于 cache_size)
+        if s.lstrip("-").isdigit():
+            cleaned[k] = s
+            continue
+        # 已知枚举值(大小写不敏感)
+        if s.upper() in _ALLOWED_PRAGMA_ENUMS:
+            cleaned[k] = s.upper()
+            continue
+        raise ValueError(
+            f"PRAGMA {key!r} value {val!r} is not a number or known enum",
+        )
+    return cleaned
+
 
 @dataclass
 class PoolStats:
@@ -273,14 +322,14 @@ class SQLiteConnectionPool(ConnectionPool):
     ) -> None:
         self._database = database
         self._busy_timeout = busy_timeout
-        self._extra_pragmas = pragmas or {}
+        self._extra_pragmas = _validate_pragmas(pragmas or {})
 
         def _factory() -> sqlite3.Connection:
             conn = sqlite3.connect(
                 database, check_same_thread=False
             )
             conn.execute(
-                f"PRAGMA busy_timeout = {busy_timeout}"
+                f"PRAGMA busy_timeout = {int(busy_timeout)}"
             )
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")

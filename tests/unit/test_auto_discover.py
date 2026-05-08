@@ -229,7 +229,10 @@ def test_scan_config_json(tmp_path: Path):
     assert "notion" in names
     assert "slack" in names
     notion = next(r for r in results if r.connector_name == "notion")
-    assert notion.recommended_config.get("notion_token") == "ntoken"
+    # 安全 (P1a): recommended_config 不再保存配置文件中的真实密钥值,
+    # 只标记 "已检测到"。真实值应通过 ${VAR} 模板在使用时解析。
+    assert "notion_token" in notion.recommended_config
+    assert notion.recommended_config["notion_token"] != "ntoken"
 
 
 def test_scan_dotenv(tmp_path: Path):

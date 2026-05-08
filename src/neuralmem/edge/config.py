@@ -41,10 +41,12 @@ class EdgeConfig:
     max_sync_items_per_run: int = field(default=100)
     connector_timeout_seconds: int = field(default=30)
 
-    # Security
+    # Security — 默认值故意保守:require_auth=True / cors_origins=()
+    # 部署到 Cloudflare Workers / 任何对外网络后,默认即拒绝所有未授权 / 跨站请求。
+    # 显式将 require_auth=False / cors_origins=("*",) 才会放行 —— 责任在调用方。
     api_key: str | None = field(default=None)
-    require_auth: bool = field(default=False)
-    cors_origins: tuple[str, ...] = field(default_factory=lambda: ("*",))
+    require_auth: bool = field(default=True)
+    cors_origins: tuple[str, ...] = field(default_factory=tuple)
 
     # Observability
     enable_metrics: bool = field(default=False)
@@ -92,8 +94,8 @@ class EdgeConfig:
             max_sync_items_per_run=_get("MAX_SYNC_ITEMS_PER_RUN", 100),
             connector_timeout_seconds=_get("CONNECTOR_TIMEOUT_SECONDS", 30),
             api_key=_get("API_KEY", None),
-            require_auth=_get("REQUIRE_AUTH", False),
-            cors_origins=_get("CORS_ORIGINS", ("*",)),
+            require_auth=_get("REQUIRE_AUTH", True),
+            cors_origins=_get("CORS_ORIGINS", ()),
             enable_metrics=_get("ENABLE_METRICS", False),
             log_level=_get("LOG_LEVEL", "INFO"),
         )

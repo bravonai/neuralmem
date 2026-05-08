@@ -361,10 +361,13 @@ class AutoDiscoveryEngine:
                                 f"Config key '{key}' found in {path.name}",
                                 weight,
                             )
-                            # 更新推荐配置为实际值(若存在)
+                            # 仅标记"已检测到", 绝不把真实密钥值写进 dict
+                            # —— recommended_config 可能进入日志/UI/API 响应。
                             suggestion = self._suggestions.get(name)
                             if suggestion and key in data:
-                                suggestion.recommended_config[key] = data[key]
+                                suggestion.recommended_config[key] = (
+                                    "<detected in config>"
+                                )
             except (OSError, json.JSONDecodeError):
                 pass
 
