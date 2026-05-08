@@ -144,54 +144,98 @@ class NeuralMemConfig(BaseModel):
 
     @classmethod
     def from_env(cls) -> NeuralMemConfig:
-        """从环境变量构建配置（NEURALMEM_ 前缀）"""
-        return cls(
-            db_path=os.getenv("NEURALMEM_DB_PATH", "~/.neuralmem/memory.db"),
-            pg_dsn=os.getenv("NEURALMEM_PG_DSN", "postgresql://localhost:5432/neuralmem"),
-            embedding_model=os.getenv("NEURALMEM_EMBEDDING_MODEL", "all-MiniLM-L6-v2"),
-            embedding_provider=os.getenv("NEURALMEM_EMBEDDING_PROVIDER", "local"),
-            conflict_threshold_low=float(os.getenv("NEURALMEM_CONFLICT_LOW", "0.75")),
-            conflict_threshold_high=float(os.getenv("NEURALMEM_CONFLICT_HIGH", "0.95")),
-            enable_importance_reinforcement=(
-                os.getenv("NEURALMEM_REINFORCE", "true").lower() == "true"
-            ),
-            reinforcement_boost=float(os.getenv("NEURALMEM_REINFORCE_BOOST", "0.05")),
-            enable_reranker=os.getenv("NEURALMEM_ENABLE_RERANKER", "false").lower() == "true",
-            ollama_url=os.getenv("NEURALMEM_OLLAMA_URL", "http://localhost:11434"),
-            ollama_model=os.getenv("NEURALMEM_OLLAMA_MODEL", "llama3.2:3b"),
-            ollama_embedding_model=os.getenv(
-                "NEURALMEM_OLLAMA_EMBEDDING_MODEL", "nomic-embed-text"
-            ),
-            enable_llm_extraction=os.getenv("NEURALMEM_LLM_EXTRACTION", "false").lower() == "true",
-            openai_api_key=os.getenv("NEURALMEM_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY"),
-            cohere_api_key=os.getenv("NEURALMEM_COHERE_API_KEY"),
-            cohere_embedding_model=os.getenv(
-                "NEURALMEM_COHERE_EMBEDDING_MODEL", "embed-multilingual-v3.0"
-            ),
-            gemini_api_key=os.getenv("NEURALMEM_GEMINI_API_KEY"),
-            gemini_embedding_model=os.getenv(
-                "NEURALMEM_GEMINI_EMBEDDING_MODEL", "text-embedding-004"
-            ),
-            hf_api_key=os.getenv("NEURALMEM_HF_API_KEY"),
-            hf_model=os.getenv("NEURALMEM_HF_MODEL", "BAAI/bge-m3"),
-            hf_inference_url=os.getenv(
-                "NEURALMEM_HF_INFERENCE_URL", "https://api-inference.huggingface.co"
-            ),
-            azure_endpoint=os.getenv("NEURALMEM_AZURE_ENDPOINT"),
-            azure_api_key=os.getenv("NEURALMEM_AZURE_API_KEY"),
-            azure_deployment=os.getenv("NEURALMEM_AZURE_DEPLOYMENT", "text-embedding-3-small"),
-            azure_api_version=os.getenv("NEURALMEM_AZURE_API_VERSION", "2024-02-01"),
-            llm_extractor=os.getenv("NEURALMEM_LLM_EXTRACTOR", "none"),
-            openai_extractor_model=os.getenv("NEURALMEM_OPENAI_EXTRACTOR_MODEL", "gpt-4o-mini"),
-            anthropic_api_key=os.getenv("NEURALMEM_ANTHROPIC_API_KEY"),
-            anthropic_model=os.getenv(
-                "NEURALMEM_ANTHROPIC_MODEL", "claude-haiku-4-5-20251001"
-            ),
-            custom_extraction_prompt=os.getenv("NEURALMEM_CUSTOM_EXTRACTION_PROMPT"),
-            enable_llm_conflict_resolution=(
-                os.getenv("NEURALMEM_LLM_CONFLICT_RESOLUTION", "false").lower() == "true"
-            ),
+        """从环境变量构建配置(NEURALMEM_ 前缀)。
+
+        设计原则: 字段默认值的唯一来源是字段声明。本方法只在 env var 实际
+        存在时才覆盖, 不维护并行的默认值表 —— 之前的实现因为 env 路径用了
+        与字段不同的默认 (e.g. embedding_model 旧默认 'all-MiniLM-L6-v2'
+        与字段默认 'BAAI/bge-small-en-v1.5' 不一致), 调用 from_env() vs
+        cls() 会产生不同行为且不易察觉。
+        """
+        overrides: dict[str, object] = {}
+
+        def _str(field_name: str, env_key: str) -> None:
+            v = os.getenv(env_key)
+            if v is not None:
+                overrides[field_name] = v
+
+        def _bool(field_name: str, env_key: str) -> None:
+            v = os.getenv(env_key)
+            if v is not None:
+                overrides[field_name] = v.strip().lower() in ("1", "true", "yes", "on")
+
+        def _int(field_name: str, env_key: str) -> None:
+            v = os.getenv(env_key)
+            if v is not None:
+                try:
+                    overrides[field_name] = int(v)
+                except ValueError:
+                    pass  # 解析失败则用字段默认值
+
+        def _float(field_name: str, env_key: str) -> None:
+            v = os.getenv(env_key)
+            if v is not None:
+                try:
+                    overrides[field_name] = float(v)
+                except ValueError:
+                    pass
+
+        # Storage
+        _str("db_path", "NEURALMEM_DB_PATH")
+        _str("pg_dsn", "NEURALMEM_PG_DSN")
+        # Embedding
+        _str("embedding_model", "NEURALMEM_EMBEDDING_MODEL")
+        _str("embedding_provider", "NEURALMEM_EMBEDDING_PROVIDER")
+        _int("embedding_dim", "NEURALMEM_EMBEDDING_DIM")
+        # Conflict / reinforcement
+        _float("conflict_threshold_low", "NEURALMEM_CONFLICT_LOW")
+        _float("conflict_threshold_high", "NEURALMEM_CONFLICT_HIGH")
+        _bool("enable_importance_reinforcement", "NEURALMEM_REINFORCE")
+        _float("reinforcement_boost", "NEURALMEM_REINFORCE_BOOST")
+        # Retrieval
+        _bool("enable_reranker", "NEURALMEM_ENABLE_RERANKER")
+        _float("recency_weight", "NEURALMEM_RECENCY_WEIGHT")
+        _int("default_search_limit", "NEURALMEM_DEFAULT_SEARCH_LIMIT")
+        _float("min_score", "NEURALMEM_MIN_SCORE")
+        _int("query_embedding_cache_size", "NEURALMEM_QUERY_EMBEDDING_CACHE_SIZE")
+        # Ollama
+        _str("ollama_url", "NEURALMEM_OLLAMA_URL")
+        _str("ollama_model", "NEURALMEM_OLLAMA_MODEL")
+        _str("ollama_embedding_model", "NEURALMEM_OLLAMA_EMBEDDING_MODEL")
+        _bool("enable_llm_extraction", "NEURALMEM_LLM_EXTRACTION")
+        # OpenAI (与上游 OPENAI_API_KEY 兼容)
+        oa_key = (
+            os.getenv("NEURALMEM_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
         )
+        if oa_key:
+            overrides["openai_api_key"] = oa_key
+        _str("openai_embedding_model", "NEURALMEM_OPENAI_EMBEDDING_MODEL")
+        # Cohere / Gemini / HF / Azure
+        _str("cohere_api_key", "NEURALMEM_COHERE_API_KEY")
+        _str("cohere_embedding_model", "NEURALMEM_COHERE_EMBEDDING_MODEL")
+        _str("gemini_api_key", "NEURALMEM_GEMINI_API_KEY")
+        _str("gemini_embedding_model", "NEURALMEM_GEMINI_EMBEDDING_MODEL")
+        _str("hf_api_key", "NEURALMEM_HF_API_KEY")
+        _str("hf_model", "NEURALMEM_HF_MODEL")
+        _str("hf_inference_url", "NEURALMEM_HF_INFERENCE_URL")
+        _str("azure_endpoint", "NEURALMEM_AZURE_ENDPOINT")
+        _str("azure_api_key", "NEURALMEM_AZURE_API_KEY")
+        _str("azure_deployment", "NEURALMEM_AZURE_DEPLOYMENT")
+        _str("azure_api_version", "NEURALMEM_AZURE_API_VERSION")
+        # Metrics
+        _bool("enable_metrics", "NEURALMEM_ENABLE_METRICS")
+        # Extraction
+        _str("llm_extractor", "NEURALMEM_LLM_EXTRACTOR")
+        _str("openai_extractor_model", "NEURALMEM_OPENAI_EXTRACTOR_MODEL")
+        _str("anthropic_api_key", "NEURALMEM_ANTHROPIC_API_KEY")
+        _str("anthropic_model", "NEURALMEM_ANTHROPIC_MODEL")
+        _str("custom_extraction_prompt", "NEURALMEM_CUSTOM_EXTRACTION_PROMPT")
+        _bool(
+            "enable_llm_conflict_resolution",
+            "NEURALMEM_LLM_CONFLICT_RESOLUTION",
+        )
+
+        return cls(**overrides)
 
     def get_db_path(self) -> Path:
         p = Path(self.db_path)

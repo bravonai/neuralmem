@@ -57,9 +57,16 @@ class NeuralMem:
         # 确保数据库目录存在
         Path(self.config.db_path).parent.mkdir(parents=True, exist_ok=True)
 
+        # Embedder 必须先于 storage 初始化, 因为 SQLiteStorage 用
+        # config.embedding_dim 创建 vec0 表 —— 必须确保 dim 与 embedder
+        # 的真实维度一致 (e.g. OpenAI=1536, Cohere=1024, Gemini=768)。
+        self.embedding = embedder or get_embedder(self.config)
+        embedder_dim = getattr(self.embedding, "dimension", None)
+        if embedder_dim and embedder_dim != self.config.embedding_dim:
+            self.config.embedding_dim = embedder_dim
+
         # 初始化子系统
         self.storage = SQLiteStorage(self.config)
-        self.embedding = embedder or get_embedder(self.config)
         self.graph = KnowledgeGraph(self.storage)
 
         # 提取器：通过 registry 动态选择（config.llm_extractor 控制）
