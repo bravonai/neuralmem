@@ -2,6 +2,12 @@
 
 Provides health checks, memory browsing, knowledge graph stats,
 metrics exposure, and recall endpoints for the web dashboard.
+
+Security: Optional ``auth_manager`` enables Bearer-token authentication on
+all ``/api/*`` routes (READER for GET, WRITER for write methods). Optional
+``rate_limiter`` adds per-key token-bucket throttling. Defaults preserve
+backwards compatibility (no auth, no limits) so embedded use keeps working;
+production deployments should pass both.
 """
 from __future__ import annotations
 
@@ -14,11 +20,15 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.staticfiles import StaticFiles
 
 if TYPE_CHECKING:
+    from neuralmem.auth import AuthManager, RateLimiter
     from neuralmem.core.memory import NeuralMem
 
 _logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+# 写操作的 HTTP 方法集合 —— 需要 WRITER 角色
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 class DashboardServer:
@@ -28,15 +38,86 @@ class DashboardServer:
     ----------
     mem:
         A ``NeuralMem`` instance used to back all API endpoints.
+    auth_manager:
+        Optional ``AuthManager``. When provided, all ``/api/*`` routes require
+        ``Authorization: Bearer <key>`` and validate against the manager.
+        GET methods need ``Role.READER`` or higher; write methods need
+        ``Role.WRITER`` or higher.
+    rate_limiter:
+        Optional ``RateLimiter``. When provided alongside ``auth_manager``,
+        each authenticated request consumes one token from the per-API-key
+        bucket. Exhausted buckets return 429.
     """
 
-    def __init__(self, mem: NeuralMem) -> None:
+    def __init__(
+        self,
+        mem: NeuralMem,
+        *,
+        auth_manager: AuthManager | None = None,
+        rate_limiter: RateLimiter | None = None,
+    ) -> None:
         self.mem = mem
+        self.auth_manager = auth_manager
+        self.rate_limiter = rate_limiter
         self.app = FastAPI(
             title="NeuralMem Dashboard",
             version="0.7.0",
         )
+        if auth_manager is not None:
+            self._install_auth_middleware()
         self._setup_routes()
+
+    def _install_auth_middleware(self) -> None:
+        """Install Bearer-token + role + rate-limit middleware on /api/*."""
+        from neuralmem.auth.rbac import Role
+
+        auth = self.auth_manager
+        rl = self.rate_limiter
+        assert auth is not None  # 由调用点保证
+
+        @self.app.middleware("http")
+        async def auth_middleware(request: Request, call_next):
+            path = request.url.path
+            # 公开路由: SPA 首页和静态资源不要求认证
+            if not path.startswith("/api/"):
+                return await call_next(request)
+
+            header = request.headers.get("authorization", "")
+            if not header.lower().startswith("bearer "):
+                return JSONResponse(
+                    {"error": "missing or malformed Authorization header"},
+                    status_code=401,
+                )
+            key = header.split(" ", 1)[1].strip()
+            api_key = auth.validate_key(key)
+            if api_key is None:
+                return JSONResponse(
+                    {"error": "invalid api key"}, status_code=401,
+                )
+
+            required = (
+                Role.WRITER
+                if request.method.upper() in _WRITE_METHODS
+                else Role.READER
+            )
+            if api_key.role < required:
+                return JSONResponse(
+                    {"error": f"role {api_key.role.name} insufficient; need {required.name}"},
+                    status_code=403,
+                )
+
+            if rl is not None:
+                allowed, info = rl.consume(api_key.key)
+                if not allowed:
+                    return JSONResponse(
+                        {
+                            "error": "rate limit exceeded",
+                            "retry_after": info.get("retry_after"),
+                        },
+                        status_code=429,
+                    )
+
+            return await call_next(request)
 
     # ------------------------------------------------------------------
     # Route setup
